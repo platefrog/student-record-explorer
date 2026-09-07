@@ -7,6 +7,7 @@ from app import (
     build_student_cache,
     find_student_by_identity,
     merge_records,
+    parse_excel,
     parse_excel_files,
     student_identity,
     student_mask,
@@ -101,6 +102,45 @@ class StudentIdentityTests(unittest.TestCase):
         validate_neis_student_export(xlsx)
         with self.assertRaisesRegex(ValueError, r'\.xlsx'):
             validate_neis_student_export(invalid)
+
+    def test_adjacent_student_numbers_remain_separate_when_names_match(self):
+        frames = []
+        for source in ['창체', '교과세특', '행발']:
+            frames.append(pd.DataFrame([
+                {'학년': '1.0', '반': ' 1 ', '번호': '4', '성명': '가명학생', source: '첫 학생'},
+                {'학년': '1', '반': '1.0', '번호': '5.0', '성명': '가명학생', source: '둘째 학생'},
+            ]))
+
+        merged = merge_records(frames)
+
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(set(merged['번호']), {'4', '5'})
+        self.assertTrue((merged[['창체', '교과세특', '행발']].map(len) > 0).all().all())
+
+    def test_name_mismatch_is_warned_but_same_student_is_merged(self):
+        changche = pd.DataFrame([{'학년': '3', '반': '1', '번호': '4', '성명': '가명A', '창체': '창체'}])
+        setuk = pd.DataFrame([{'학년': '3.0', '반': ' 1 ', '번호': '4.0', '성명': '가명B', '교과세특': '교과'}])
+
+        with self.assertLogs('app', level='WARNING') as logs:
+            merged = merge_records([changche, setuk])
+
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged.iloc[0]['성명'], '가명A')
+        self.assertIn('Student name mismatches while merging sources', '\n'.join(logs.output))
+
+    def test_duplicate_student_key_in_one_excel_is_warned(self):
+        duplicate = NamedExcel('3-1반 창체.xlsx', [
+            ['번호', '성명', '특기사항'],
+            ['4', '가나다', '첫 기록 내용입니다'],
+            ['4', '라마바', '둘째 기록 내용입니다'],
+        ])
+
+        with self.assertLogs('app', level='WARNING') as logs:
+            parsed, message = parse_excel(duplicate, '창체')
+
+        self.assertEqual(len(parsed), 1)
+        self.assertIn('중복 학번 경고 1건', message)
+        self.assertIn('Duplicate student keys', '\n'.join(logs.output))
 
 
 if __name__ == '__main__':

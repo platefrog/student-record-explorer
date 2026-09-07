@@ -1,6 +1,6 @@
 ﻿# -*- coding: utf-8 -*-
 from __future__ import annotations
-import io, re, html, os, sqlite3, platform, time, json, zipfile, shutil, threading, hashlib, sys
+import io, re, html, os, sqlite3, platform, time, json, zipfile, shutil, threading, hashlib, sys, logging
 from contextlib import closing
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version as package_version
@@ -79,6 +79,8 @@ DEFAULT_STOPWORDS = set('''학생 활동 수업 참여 통해 대한 관련 내�
 NAME_RE = re.compile(r'^[가-힣]{2,5}$')
 NO_RE = re.compile(r'^\d{1,3}$')
 STUDENT_ID_COLUMNS = ['학년', '반', '번호', '성명']
+STUDENT_MERGE_KEY_COLUMNS = ['학년', '반', '번호']
+LOGGER = logging.getLogger(__name__)
 
 
 def ensure_files():
@@ -1092,12 +1094,16 @@ def parse_excel(file, source):
     raw=pd.read_excel(file, header=None, dtype=str, engine='openpyxl').fillna('')
     file_name=getattr(file, 'name', '')
     grade,class_no=extract_grade_class(raw, file_name)
-    records={}; current=None; pieces=0
+    records={}; current=None; pieces=0; duplicate_count=0; name_mismatch_count=0
     for row in raw.values.tolist():
         vals=[clean(x) for x in row]
         if is_student_row(vals):
-            no,name=normalize_school_number(vals[0]),vals[1]
-            current=(grade,class_no,no,name)
+            no,name=normalize_school_number(vals[0]),clean(vals[1])
+            current=(grade,class_no,no)
+            if current in records:
+                duplicate_count += 1
+                if records[current]['성명'] != name:
+                    name_mismatch_count += 1
             records.setdefault(current, {'학년':grade, '반':class_no, '번호':no, '성명':name, source:''})
             tx=row_text(vals, source, True)
             if tx: records[current][source]+=' '+tx; pieces+=1
@@ -1109,7 +1115,13 @@ def parse_excel(file, source):
         df[source]=df[source].fillna('').map(clean)
         df=df[df[source].str.len()>0].reset_index(drop=True)
     group_label = f'{grade}학년 {class_no}반' if grade and class_no else '학년·반 미확인'
-    return df, f'{source}: {group_label}, {len(df)}명, 조각 {pieces}개'
+    if duplicate_count:
+        LOGGER.warning(
+            'Duplicate student keys in %s: %d (name mismatches: %d)',
+            file_name, duplicate_count, name_mismatch_count,
+        )
+    duplicate_warning = f', 중복 학번 경고 {duplicate_count}건' if duplicate_count else ''
+    return df, f'{source}: {group_label}, {len(df)}명, 조각 {pieces}개{duplicate_warning}'
 
 
 def validate_neis_student_export(file) -> None:
@@ -1164,8 +1176,15 @@ def parse_excel_files(
     df_all=pd.concat(parsed, ignore_index=True)
     # 같은 학생이 여러 파일에 나뉘어 들어간 경우 같은 항목 텍스트를 합칩니다.
     df_all[source]=df_all[source].fillna('').astype(str)
-    df_all=(df_all.groupby(STUDENT_ID_COLUMNS, as_index=False, dropna=False)[source]
-            .agg(lambda x: clean(' '.join([str(v) for v in x if str(v).strip()]))))
+    name_mismatch_count = int(
+        (df_all.groupby(STUDENT_MERGE_KEY_COLUMNS, dropna=False)['성명'].nunique() > 1).sum()
+    )
+    if name_mismatch_count:
+        LOGGER.warning(
+            'Student name mismatches across %s uploads: %d', source, name_mismatch_count
+        )
+    df_all=(df_all.groupby(STUDENT_MERGE_KEY_COLUMNS, as_index=False, dropna=False)
+            .agg({'성명': 'first', source: lambda x: clean(' '.join([str(v) for v in x if str(v).strip()]))}))
     warning = f', 학년·반 미확인 {len(unidentified)}개' if unidentified else ''
     return df_all, f'{source}: 파일 {len(files)}개, 학생 {len(df_all)}명, 조각 {total_pieces}개{warning}'
 
@@ -1175,7 +1194,22 @@ def merge_records(dfs):
     for df in dfs:
         if df is None or df.empty: continue
         df=ensure_student_identity_columns(df)
-        base=df.copy() if base is None else pd.merge(base, df, on=STUDENT_ID_COLUMNS, how='outer')
+        if base is None:
+            base=df.copy()
+            continue
+        base=pd.merge(
+            base, df, on=STUDENT_MERGE_KEY_COLUMNS, how='outer',
+            suffixes=('', '__incoming'), validate='one_to_one',
+        )
+        incoming_name = '성명__incoming'
+        if incoming_name in base.columns:
+            existing = base['성명'].fillna('').map(clean)
+            incoming = base[incoming_name].fillna('').map(clean)
+            mismatch_count = int(((existing != '') & (incoming != '') & (existing != incoming)).sum())
+            if mismatch_count:
+                LOGGER.warning('Student name mismatches while merging sources: %d', mismatch_count)
+            base['성명'] = existing.where(existing != '', incoming)
+            base=base.drop(columns=[incoming_name])
     if base is None: return pd.DataFrame(columns=STUDENT_ID_COLUMNS+['창체','교과세특','행발','통합'])
     for c in ['창체','교과세특','행발']:
         if c not in base.columns: base[c]=''
