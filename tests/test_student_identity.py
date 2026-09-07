@@ -142,6 +142,20 @@ class StudentIdentityTests(unittest.TestCase):
         self.assertIn('중복 학번 경고 1건', message)
         self.assertIn('Duplicate student keys', '\n'.join(logs.output))
 
+    def test_parse_excel_recognizes_korean_and_english_student_names(self):
+        workbook = NamedExcel('3-1.xlsx', [
+            ['번호', '성명', '특기사항'],
+            ['4', '\uac00\ub098\ub2e4', '첫 번째 학생 기록입니다'],
+            ['5', 'John Doe-Smith', '두 번째 학생 기록입니다'],
+        ])
+
+        parsed, _ = parse_excel(workbook, '창체')
+
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(set(parsed['번호']), {'4', '5'})
+        self.assertEqual(set(parsed['성명']), {'가나다', 'John Doe-Smith'})
+        self.assertTrue((parsed['창체'].map(len) > 0).all())
+
 
 if __name__ == '__main__':
     unittest.main()

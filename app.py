@@ -76,7 +76,6 @@ CACHE_TABLE_KEYS = [
 DOWNLOAD_FILE_LOCK = threading.Lock()
 
 DEFAULT_STOPWORDS = set('''학생 활동 수업 참여 통해 대한 관련 내용 주제 과정 보고서 탐구 발표 작성 자신 능력 모습 학습 이해 설명 자료 분석 의견 생각 학교 교사 진로 학과 계열 교육 흥미 적성 직업 특성 개요 주요 분야 졸업 진출 사항 기록'''.split())
-NAME_RE = re.compile(r'^[가-힣]{2,5}$')
 NO_RE = re.compile(r'^\d{1,3}$')
 STUDENT_ID_COLUMNS = ['학년', '반', '번호', '성명']
 STUDENT_MERGE_KEY_COLUMNS = ['학년', '반', '번호']
@@ -1072,7 +1071,9 @@ def render_footer():
     )
 
 def is_student_row(vals):
-    return len(vals)>=2 and NO_RE.match(clean(vals[0]) or '') and NAME_RE.match(clean(vals[1]) or '')
+    return len(vals) >= 2 and bool(
+        NO_RE.fullmatch(clean(vals[0]) or '') and clean(vals[1])
+    )
 
 
 def header_footer(vals):
