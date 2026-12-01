@@ -50,9 +50,11 @@ def configure_logging(data_dir: Path) -> Path:
 def open_browser_when_ready(port: int) -> None:
     health_url = f'http://127.0.0.1:{port}/_stcore/health'
     app_url = f'http://127.0.0.1:{port}'
+    # The local health check must never pass through a school/system proxy.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for _ in range(120):
         try:
-            with urllib.request.urlopen(health_url, timeout=1) as response:
+            with opener.open(health_url, timeout=1) as response:
                 if response.status == 200:
                     webbrowser.open(app_url)
                     return
@@ -69,6 +71,11 @@ def main() -> int:
     os.environ["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] = "false"
     os.environ["PYTHONUTF8"] = "1"
     os.environ["SRE_DESKTOP_MODE"] = "1"
+    # Keep only loopback traffic out of proxies. Remote CareerNet keeps its proxy/TLS settings.
+    no_proxy = os.environ.get("NO_PROXY", os.environ.get("no_proxy", ""))
+    loopback = ",".join(filter(None, [no_proxy, "127.0.0.1", "localhost", "::1"]))
+    os.environ["NO_PROXY"] = loopback
+    os.environ["no_proxy"] = loopback
     os.environ["SRE_DATA_DIR"] = str(data_dir / 'data')
 
     sys.argv = [
@@ -77,6 +84,8 @@ def main() -> int:
         "--server.address=127.0.0.1",
         f"--server.port={port}",
         "--global.developmentMode=false",
+        "--server.fileWatcherType=none",
+        "--browser.serverAddress=127.0.0.1",
         "--browser.gatherUsageStats=false",
         "--theme.base=dark",
     ]

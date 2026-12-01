@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import html
+import os
+from pathlib import Path
 import re
 import time
 from datetime import datetime
@@ -161,7 +163,8 @@ def format_careernet_error(exc: BaseException, api_key: str = '') -> str:
     if isinstance(exc, requests.exceptions.SSLError):
         return (
             '커리어넷 HTTPS 인증서 검증에 실패했습니다. API 키 오류가 아니라 '
-            'Windows 시스템 인증서 저장소 또는 학교 네트워크 인증서를 확인해 주세요.'
+            'Windows 시스템 인증서 저장소를 확인하거나 학교가 승인한 PEM CA 묶음을 '
+            'SRE_CA_BUNDLE 환경 변수에 지정해 주세요. 인증서 검증은 끄지 않습니다.'
         )
     return redact_api_key(f'{type(exc).__name__}: {exc}', api_key)
 
@@ -206,8 +209,17 @@ def enrich_existing_corpus(df: pd.DataFrame) -> pd.DataFrame:
 def _make_session() -> requests.Session:
     configure_system_certificate_store()
     session = requests.Session()
+    # Optional institution-approved PEM CA bundle; never turn verification off.
+    ca_bundle = os.environ.get('SRE_CA_BUNDLE', '').strip()
+    if ca_bundle:
+        bundle = Path(ca_bundle).expanduser()
+        if not bundle.is_file():
+            session.close()
+            raise ValueError('SRE_CA_BUNDLE에 지정한 기관 인증서 파일을 찾을 수 없습니다.')
+        session.verify = str(bundle)
     retry = Retry(
         total=3,
+        other=0,
         backoff_factor=0.6,
         status_forcelist=(429, 500, 502, 503, 504),
         allowed_methods=('GET',),
