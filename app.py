@@ -586,7 +586,7 @@ def apply_ui_style():
     st.markdown(
         """
         <style>
-        .block-container {padding-top: 3rem; max-width: 1320px;}
+        .block-container {padding-top: 2rem; max-width: 1200px; padding-bottom: 2rem;}
         h1 {letter-spacing: -0.04em;}
         h2, h3 {letter-spacing: -0.035em;}
         section[data-testid="stSidebar"] h1, section[data-testid="stSidebar"] h2, section[data-testid="stSidebar"] h3 {
@@ -612,7 +612,7 @@ def apply_ui_style():
             background: rgba(148,163,184,.10);
             padding: 1.1rem 1.15rem;
             margin: .55rem 0 1rem 0;
-            box-shadow: 0 8px 28px rgba(0,0,0,.10);
+            box-shadow: none;
         }
         .sre-status-item {
             border: 1px solid rgba(148,163,184,.18);
@@ -687,7 +687,7 @@ def apply_ui_style():
         .sre-footer-card {
             border: 1px solid rgba(148,163,184,.28);
             border-radius: 14px;
-            background: rgba(15,23,42,.34);
+            background: rgba(148,163,184,.08);
             padding: 1rem 1.1rem .9rem;
             margin-top: .2rem;
         }
@@ -2364,7 +2364,6 @@ def main():
     initialize_session_from_disk()
     st.title('학생부 탐색기')
     st.caption('학생부의 정성적 서술 영역을 텍스트 마이닝으로 구조화·정량화하여, 교사의 신속하고 근거 있는 학생부 탐색을 돕습니다.')
-    render_first_use_guide()
     render_help('결과 해석 안내', """
 이 프로그램의 결과는 학생의 진로·역량·합격 가능성을 판정하는 값이 아닙니다. 창체·교과세특·행발에 **기록된 텍스트**와 공개 학과 설명에 나타난 단어의 상대적 특징과 가까움을 보여줍니다.
 
@@ -2451,15 +2450,22 @@ def main():
     render_desktop_controls()
     requested_analyzer = st.session_state.get('preprocess_analyzer', 'Kiwi')
 
-    # 탭 순서: 가장 많이 쓰는 학생 분석을 첫 번째에 둡니다.
-    tab_analysis, tab_pre, tab_corpus, tab_dict, tab_help = st.tabs([
-        '1. 학생 분석', '2. 학생부 전처리', '3. 말뭉치 관리', '4. 분석 사전', '5. 사용 안내'
-    ])
+    # 일반 탭은 보이지 않는 내용도 실행하므로 활성 화면만 실행합니다.
+    pages = ['1. 학생 분석', '2. 학생부 전처리', '3. 말뭉치 관리', '4. 분석 사전', '5. 사용 안내']
+    page = st.radio('작업 화면', pages, horizontal=True, key='sre_active_page', label_visibility='collapsed')
+    previous_page = st.session_state.get('_sre_previous_page')
+    if previous_page is not None and previous_page != page:
+        reset_analysis_student_selection()
+    st.session_state['_sre_previous_page'] = page
+    # 다른 화면으로 이동해도 마지막 전처리 분석기 선택은 유지합니다.
+    if 'preprocess_analyzer' in st.session_state:
+        st.session_state['preprocess_analyzer'] = st.session_state['preprocess_analyzer']
+    st.divider()
 
     # ------------------------------------------------------------------
     # 1. 학생 분석: 전처리된 캐시를 바로 읽어 분석합니다.
     # ------------------------------------------------------------------
-    with tab_analysis:
+    if page == pages[0]:
         render_analysis_terms_help()
         cache = st.session_state.get('student_cache')
         if not isinstance(cache, dict) or cache.get('records', pd.DataFrame()).empty:
@@ -2824,7 +2830,16 @@ def main():
             if analysis_ready and major_df.empty:
                 major_df = load_db()
 
-            if not major_df.empty:
+            show_major = False
+            if analysis_ready and not major_df.empty:
+                show_major = st.checkbox(
+                    '학과 유사도 및 보완 키워드 계산',
+                    key='sre_compute_major',
+                    help='필요할 때만 전체 학생·학과 유사도 기준과 희망 학과 비교를 계산합니다.',
+                )
+                if not show_major:
+                    st.caption('기본 키워드·원문 조회는 완료되었습니다. 학과 비교가 필요하면 위 항목을 선택하세요.')
+            if show_major:
                 with st.expander('학과 유사도 / 희망 학과 보완 키워드', expanded=True):
                     text = str(row.get(scope, ''))
                     available_channels = [
@@ -2867,7 +2882,7 @@ def main():
 
                     name_col = '학과명' if '학과명' in major_df.columns else ('학과' if '학과' in major_df.columns else major_df.columns[0])
                     fil = st.text_input('희망 학과 검색')
-                    pool = major_df[major_df[name_col].astype(str).str.contains(fil, na=False)] if fil else major_df
+                    pool = major_df[major_df[name_col].astype(str).str.contains(fil, na=False, regex=False)] if fil else major_df
                     sort_columns = [name_col] + (['계열'] if '계열' in pool.columns else [])
                     pool = pool.sort_values(sort_columns, kind='stable').reset_index(drop=True)
                     labels = [f"{x.get('계열','')} | {x.get(name_col,'')}" for _, x in pool.iterrows()]
@@ -2919,10 +2934,12 @@ def main():
                             st.dataframe(common, use_container_width=True, hide_index=True)
                     else:
                         st.warning('조건에 맞는 학과가 없습니다.')
-            elif analysis_ready:
+            elif analysis_ready and major_df.empty:
                 st.info('왼쪽 사이드바에서 학과 말뭉치 DB/CSV/XLSX를 넣거나, 3번 말뭉치 관리 탭에서 내장 DB를 저장하면 학과 유사도 분석이 가능합니다.')
             if analysis_ready:
                 with st.expander('선택 학생 분석 자료 내보내기', expanded=False):
+                    if not show_major:
+                        st.caption('학과 비교를 실행하지 않은 경우 내보내기에는 학과 유사도 결과가 포함되지 않습니다.')
                     st.warning('이 파일에는 학생 식별정보와 학생부 원문이 포함될 수 있습니다. 개인정보 자료와 같은 수준으로 보호하세요.')
                     st.download_button(
                         '선택 학생 분석 자료 Excel 다운로드',
@@ -2938,7 +2955,7 @@ def main():
     # ------------------------------------------------------------------
     # 2. 학생부 전처리: 원본 창체/세특/행발 파일은 여기에서만 업로드합니다.
     # ------------------------------------------------------------------
-    with tab_pre:
+    if page == pages[1]:
         st.subheader('학생부 전처리')
         st.caption('원본 학생부를 한 번 처리해 학생별 특징어·빈도·근거문장 캐시를 만듭니다.')
         render_help('전처리·형태소 안내', """
@@ -2960,6 +2977,7 @@ def main():
             f_ch = st.file_uploader('창체 파일(.xlsx 또는 .xlsx.data, 복수 선택 가능)', type=student_file_types, accept_multiple_files=True, key='pre_changche')
             f_se = st.file_uploader('교과세특 파일(.xlsx 또는 .xlsx.data, 복수 선택 가능)', type=student_file_types, accept_multiple_files=True, key='pre_setuk')
             f_ha = st.file_uploader('행발 파일(.xlsx 또는 .xlsx.data, 복수 선택 가능)', type=student_file_types, accept_multiple_files=True, key='pre_haengbal')
+            st.caption('다른 화면에서 돌아오면 업로드 칸은 초기화될 수 있습니다. 병합 결과는 유지되며, 새 파일을 넣을 때는 필요한 원본 세트를 모두 선택하세요.')
             st.caption('학년·반은 엑셀 상단 또는 파일명에서 자동 인식합니다. 파일명 예: `3학년 1반 창체.xlsx.data` 또는 `3-1반 창체.xlsx.data`')
             merged = pd.DataFrame()
             msgs = []
@@ -3117,7 +3135,7 @@ def main():
     # ------------------------------------------------------------------
     # 3. 말뭉치 관리
     # ------------------------------------------------------------------
-    with tab_corpus:
+    if page == pages[2]:
         st.subheader('말뭉치 관리')
         st.caption('커리어넷 학과 상세정보를 수집·가공하거나 기존 말뭉치를 확인하고 내장 DB로 저장합니다.')
         render_help('말뭉치·API 안내', """
@@ -3237,7 +3255,7 @@ def main():
     # ------------------------------------------------------------------
     # 4. 분석 사전
     # ------------------------------------------------------------------
-    with tab_dict:
+    if page == pages[3]:
         st.subheader('분석 사전')
         st.caption('분석에서 제외할 단어와 같은 의미로 통일할 표현을 관리합니다.')
         render_help('분석 사전 안내', """
@@ -3272,7 +3290,8 @@ def main():
     # ------------------------------------------------------------------
     # 5. 사용 안내
     # ------------------------------------------------------------------
-    with tab_help:
+    if page == pages[4]:
+        render_first_use_guide()
         render_full_user_guide()
         render_footer()
 
